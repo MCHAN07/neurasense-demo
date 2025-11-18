@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Skripsi — Realtime Emotion + PHQ9/GAD7</title>
+  <style>
+    :root{
+      --bg:#0f1724; --card:#0b1220; --muted:#9aa4b2; --accent:#4f46e5;
+      --radius:12px; font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, Arial;
+      color-scheme: dark;
+    }
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#071024,#07132a);color:#e6eef8}
+    .app{max-width:1150px;margin:28px auto;padding:22px}
+    header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}
+    header h1{margin:0;font-size:20px;font-weight:600} header p{margin:0;color:var(--muted);font-size:13px}
+    .layout{display:grid;grid-template-columns:1fr 380px;gap:16px}
+    @media(max-width:980px){.layout{grid-template-columns:1fr}}
+    .card{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:var(--radius);padding:14px;box-shadow:0 6px 30px rgba(2,6,23,0.6)}
+    .video-wrap{position:relative;border-radius:8px;overflow:hidden;background:#000}
+    video{display:block;width:100%;height:auto;max-height:520px;background:#000}
+    canvas#overlay{position:absolute;left:0;top:0;pointer-events:none}
+    .controls{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+    .btn{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:8px 12px;border-radius:8px;color:inherit;cursor:pointer}
+    .btn.primary{background:linear-gradient(90deg,var(--accent),#7c3aed);border:none;color:white;box-shadow:0 6px 16px rgba(79,70,229,0.18)}
+    .muted{color:var(--muted);font-size:13px}
+    label{display:block;font-size:13px;color:var(--muted);margin-top:8px}
+    input[type="text"]{width:100%;padding:8px;margin-top:6px;border-radius:8px;border:1px solid rgba(255,255,255,0.03);background:transparent;color:inherit}
+    .result-box{background:rgba(255,255,255,0.03);padding:10px;border-radius:8px;color:#dbeafe}
+    pre.json{white-space:pre-wrap;font-size:13px;color:var(--muted);margin:0}
+    .log{font-family:monospace;font-size:12px;color:#cbd5e1;background:rgba(0,0,0,0.12);padding:8px;border-radius:6px;max-height:200px;overflow:auto}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div>
+        <h1>Skripsi — Realtime Emotion & Pre-screening</h1>
+        <p class="muted">Letakkan <code>fer13.tflite</code> di <code>./models/</code> (http server required).</p>
+      </div>
+      <div class="muted">Buka melalui <code>http://localhost/skripsi-emotion/</code></div>
+    </header>
+
+    <div class="layout">
+      <section class="card">
+        <div class="video-wrap" id="video-wrap">
+          <video id="video" autoplay playsinline muted></video>
+          <canvas id="overlay"></canvas>
+        </div>
+
+        <div class="controls">
+          <button id="btn-load" class="btn">Load Model</button>
+          <button id="btn-start" class="btn primary">Start Camera</button>
+          <button id="btn-stop" class="btn">Stop Camera</button>
+          <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+            <div class="muted">Model status: <strong id="model-status" style="margin-left:8px">belum</strong></div>
+          </div>
+        </div>
+
+        <div style="margin-top:10px" class="result-box">
+          <div style="display:flex;justify-content:space-between;gap:12px;align-items:center">
+            <div>
+              <div class="muted">Rolling summary (terakhir)</div>
+              <pre id="emotion-summary" class="json">-</pre>
+            </div>
+            <div style="width:220px">
+              <div class="muted">Pilihan input size</div>
+              <select id="input-size" style="margin-top:8px;width:100%;padding:8px;border-radius:8px;background:transparent;border:1px solid rgba(255,255,255,0.04);color:inherit">
+                <option value="48">48 × 48</option>
+                <option value="64">64 × 64</option>
+                <option value="128">128 × 128</option>
+                <option value="224">224 × 224</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top:12px" class="log" id="log">Logs will appear here.</div>
+      </section>
+
+      <aside class="card">
+        <h3 style="margin-top:0">Identitas Peserta</h3>
+        <label>Username<input id="username" type="text" placeholder="nim123"></label>
+        <label>Nama Lengkap<input id="name" type="text" placeholder="Nama Peserta"></label>
+        <label>Jurusan<input id="major" type="text" placeholder="Teknik Informatika"></label>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button id="btn-save-id" class="btn primary">Simpan Identitas</button>
+          <button id="btn-clear" class="btn">Reset</button>
+        </div>
+        <div id="id-saved" class="muted" style="margin-top:8px"></div>
+        <div style="margin-top:12px" class="muted"><strong>Catatan etika:</strong> Pastikan informed consent.</div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Single-file app: dynamic loader with local fallback + full inference loop -->
+  <script>
+  // ---------- small utilities ----------
+  const logEl = document.getElementById('log');
+  function log(...a){ console.log(...a); logEl.innerText = (new Date()).toLocaleTimeString() + ' - ' + a.map(x => (typeof x==='object' ? JSON.stringify(x) : String(x))).join(' ') + '\n' + logEl.innerText; }
+  const modelStatusEl = document.getElementById('model-status');
+
+  // ---------- dynamic script loader ----------
+  function loadScript(url, timeout = 9000){
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      let done = false;
+      s.src = url;
+      s.async = true;
+      s.onload = () => { if (!done){ done = true; log('Loaded script:', url); resolve(url); } };
+      s.onerror = (e) => { if (!done){ done = true; log('Script error:', url); reject(new Error('failed ' + url)); } };
+      document.head.appendChild(s);
+      setTimeout(()=> { if (!done){ done = true; log('Script timeout:', url); reject(new Error('timeout ' + url)); } }, timeout);
+    });
+  }
+
+  async function ensureLibs(){
+    modelStatusEl.innerText = 'memuat libs...';
+    // 1) tfjs
+    const tfjsList = [
+      'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js',
+      'https://unpkg.com/@tensorflow/tfjs@3.21.0/dist/tf.min.js'
+    ];
+    let ok = false;
+    for (const u of tfjsList){ try{ await loadScript(u); if (window.tf){ ok = true; break; } } catch(e){ log('tfjs try failed', u); } }
+    if (!ok) throw new Error('Gagal memuat tfjs dari CDN.');
+
+    // 2) tfjs-tflite (CDN -> local fallback /libs/tf-tflite.min.js)
+    const tfliteList = [
+      'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-tflite@0.0.4/dist/tf-tflite.min.js',
+      'https://unpkg.com/@tensorflow/tfjs-tflite@0.0.4/dist/tf-tflite.min.js',
+      '/libs/tf-tflite.min.js' // local fallback: put file here
+    ];
+    let okT = false;
+    for (const u of tfliteList){ try{ await loadScript(u, 10000); // wait for object
+        const start = Date.now();
+        while (!(window.tflite || window.tfliteWeb) && (Date.now()-start < 3000)) await new Promise(r=>setTimeout(r,100));
+        if (window.tflite || window.tfliteWeb){ okT = true; break; }
+        log('tflite loaded but object not present for', u);
+      } catch(e){ log('tflite try failed', u, e.message); } }
+    if (!okT) throw new Error('Gagal memuat tfjs-tflite (CDN+local).');
+
+    // 3) blazeface
+    const bfList = [
+      'https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.0.7/dist/blazeface.min.js',
+      'https://unpkg.com/@tensorflow-models/blazeface@0.0.7/dist/blazeface.min.js'
+    ];
+    let okB = false;
+    for (const u of bfList){ try{ await loadScript(u); if (window.blazeface){ okB=true; break; } } catch(e){ log('blazeface try failed', u); } }
+    if (!okB) throw new Error('Gagal memuat blazeface.');
+
+    modelStatusEl.innerText = 'libs siap';
+    log('libs ready', {tf: !!window.tf, tflite: !!window.tflite||!!window.tfliteWeb, blazeface: !!window.blazeface});
+  }
+
+  // ---------- app code (inference) ----------
+  (async function main(){
+    try {
+      await ensureLibs();
+    } catch(e){
+      log('Gagal load libs:', e.message);
+      modelStatusEl.innerText = 'libs gagal';
+      alert('Gagal memuat library. Lihat console/log. Jika CDN diblok, letakkan file tf-tflite.min.js ke ./libs/ dan reload.');
+      return;
+    }
+
+    const tfliteLib = window.tflite || window.tfliteWeb;
+    const candidateModelPaths = ['./models/fer13.tflite', './fer13.tflite'];
+    let MODEL_INPUT_SIZE = Number(document.getElementById('input-size').value || 48);
+    const LABELS = ['angry','disgust','fear','happy','neutral','sad','surprise'];
+    const ROLLING_WINDOW = 40;
+
+    // STATE/UI refs
+    const video = document.getElementById('video');
+    const overlay = document.getElementById('overlay');
+    let ctxOverlay;
+    let faceModel = null;
+    let tfliteModel = null;
+    let streaming = false;
+    let rolling = [];
+    const emotionSummaryEl = document.getElementById('emotion-summary');
+
+    function alertConsole(msg, err){ console.error(msg, err); alert(msg + (err ? '\nLihat console untuk detail.' : '')); }
+
+    async function checkPathAccessible(url){
+      try {
+        const r = await fetch(url, { method: 'HEAD' });
+        if (r && r.ok) return true;
+        const r2 = await fetch(url, { method: 'GET' });
+        return r2 && r2.ok;
+      } catch(e){ log('checkPathAccessible fail', url, e.message); return false; }
+    }
+
+    async function findAndLoadModel(){
+      modelStatusEl.innerText = 'mencari model...';
+      for (const p of candidateModelPaths){
+        log('Mencoba path model:', p);
+        const ok = await checkPathAccessible(p);
+        if (!ok){ log('Path tidak accessible:', p); continue; }
+        try {
+          modelStatusEl.innerText = 'memuat dari ' + p;
+          tfliteModel = await tfliteLib.loadTFLiteModel(p);
+          log('Model dimuat langsung dari URL:', p);
+          modelStatusEl.innerText = 'siap (' + p + ')';
+          return true;
+        } catch(errDirect){
+          log('Direct load failed for', p, errDirect.message);
+          try {
+            const resp = await fetch(p);
+            if (!resp.ok) throw new Error('fetch status ' + resp.status);
+            const ab = await resp.arrayBuffer();
+            if (!ab || ab.byteLength === 0) throw new Error('ArrayBuffer kosong');
+            tfliteModel = await tfliteLib.loadTFLiteModel(ab);
+            log('Model dimuat dari ArrayBuffer (fallback) untuk', p);
+            modelStatusEl.innerText = 'siap (' + p + ')';
+            return true;
+          } catch(errBuf){
+            log('Fallback ArrayBuffer failed for', p, errBuf.message);
+            tfliteModel = null;
+            modelStatusEl.innerText = 'gagal pada ' + p;
+            continue;
+          }
+        }
+      }
+      modelStatusEl.innerText = 'tidak ada model berhasil dimuat';
+      return false;
+    }
+
+    // load face model + tflite model
+    async function loadModels(){
+      modelStatusEl.innerText = 'memuat face model...';
+      try {
+        if (typeof tf === 'undefined') throw new Error('tf tidak tersedia');
+        faceModel = await blazeface.load();
+        modelStatusEl.innerText = 'mencari & memuat TFLite...';
+        const ok = await findAndLoadModel();
+        if (!ok) alertConsole('Gagal memuat model TFLite dari semua path yang dicoba. Periksa lokasi file dan buka URL langsung di browser.');
+      } catch(e){
+        console.error('loadModels error', e);
+        alertConsole('Gagal memuat model face/TFLite.', e);
+        modelStatusEl.innerText = 'gagal';
+      }
+    }
+
+    // camera + inference loop
+    async function startCamera(){
+      try {
+        if (!('mediaDevices' in navigator)) return alert('Browser tidak mendukung kamera.');
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: 640 }, audio:false });
+        video.srcObject = stream;
+        await video.play();
+        overlay.width = video.videoWidth; overlay.height = video.videoHeight;
+        ctxOverlay = overlay.getContext('2d');
+        streaming = true;
+        tick();
+      } catch(e){
+        alertConsole('Gagal mengakses kamera. Beri izin kamera pada browser.', e);
+      }
+    }
+
+    function stopCamera(){
+      streaming = false;
+      const s = video.srcObject;
+      if (s) s.getTracks().forEach(t => t.stop());
+      video.srcObject = null;
+      if (ctxOverlay) ctxOverlay.clearRect(0,0,overlay.width,overlay.height);
+    }
+
+    async function tick(){
+      if (!streaming) return;
+      if (!video.videoWidth) { requestAnimationFrame(tick); return; }
+      ctxOverlay.clearRect(0,0,overlay.width, overlay.height);
+      let faces = [];
+      try { if (faceModel) faces = await faceModel.estimateFaces(video, false); } catch(e){ console.warn('blazeface err', e); }
+      if (faces && faces.length > 0 && tfliteModel){
+        const f = faces[0];
+        const [x1,y1] = f.topLeft; const [x2,y2] = f.bottomRight;
+        const w = x2 - x1, h = y2 - y1;
+        ctxOverlay.strokeStyle = 'rgba(79,70,229,0.9)'; ctxOverlay.lineWidth = 3;
+        ctxOverlay.strokeRect(x1, y1, w, h);
+        const off = document.createElement('canvas'); off.width = MODEL_INPUT_SIZE; off.height = MODEL_INPUT_SIZE;
+        const offCtx = off.getContext('2d'); const pad = 0.15;
+        const cx = Math.max(0, x1 - w*pad); const cy = Math.max(0, y1 - h*pad);
+        const cw = Math.min(video.videoWidth, w + w*pad*2); const ch = Math.min(video.videoHeight, h + h*pad*2);
+        offCtx.drawImage(video, cx, cy, cw, ch, 0, 0, MODEL_INPUT_SIZE, MODEL_INPUT_SIZE);
+        try {
+          const imgData = offCtx.getImageData(0,0,MODEL_INPUT_SIZE,MODEL_INPUT_SIZE);
+          const input = tf.browser.fromPixels(imgData).toFloat().div(tf.scalar(255)).expandDims(0);
+          const out = tfliteModel.predict(input);
+          let scores;
+          if (out instanceof tf.Tensor) { scores = out.dataSync(); out.dispose(); }
+          else if (out && out.length) { scores = out[0]; }
+          if (scores && scores.length){
+            let maxI = 0, maxV = scores[0];
+            for (let i=1;i<scores.length;i++){ if (scores[i] > maxV){ maxV = scores[i]; maxI = i; } }
+            const label = LABELS[maxI] || String(maxI);
+            rolling.push({label, score: maxV, t: Date.now()});
+            if (rolling.length > ROLLING_WINDOW) rolling.shift();
+            ctxOverlay.fillStyle = 'rgba(10,12,18,0.7)';
+            ctxOverlay.fillRect(x1, y1 - 36, Math.min(220, w+20), 34);
+            ctxOverlay.fillStyle = '#fff';
+            ctxOverlay.font = '18px Inter, system-ui';
+            ctxOverlay.fillText(`${label} (${(maxV*100).toFixed(0)}%)`, x1 + 8, y1 - 12);
+          }
+          input.dispose();
+        } catch(e) { console.warn('inference err', e); }
+      }
+      emotionSummaryEl.innerText = JSON.stringify(summarizeRolling(), null, 2);
+      requestAnimationFrame(tick);
+    }
+
+    function summarizeRolling(){
+      const counts = {}; rolling.forEach(r => { counts[r.label] = (counts[r.label]||0) + 1; });
+      const total = rolling.length || 1; const prop = {};
+      LABELS.forEach(k => prop[k] = ((counts[k]||0)/total).toFixed(2));
+      return prop;
+    }
+
+    // UI events
+    document.getElementById('btn-load').addEventListener('click', async ()=>{
+      MODEL_INPUT_SIZE = Number(document.getElementById('input-size').value);
+      modelStatusEl.innerText = 'memuat...';
+      await loadModels();
+    });
+    document.getElementById('btn-start').addEventListener('click', async ()=>{
+      MODEL_INPUT_SIZE = Number(document.getElementById('input-size').value);
+      if (!tfliteModel){
+        const ok = confirm('Model belum dimuat. Muat model sekarang?');
+        if (!ok) return;
+        await loadModels();
+      }
+      if (tfliteModel) startCamera();
+    });
+    document.getElementById('btn-stop').addEventListener('click', stopCamera);
+
+    // minimal questionnaire rendering (keperluan UI)
+    const PHQ9_ITEMS = [
+      'Little interest or pleasure in doing things.',
+      'Feeling down, depressed, or hopeless.',
+      'Trouble falling or staying asleep, or sleeping too much.',
+      'Feeling tired or having little energy.',
+      'Poor appetite or overeating.',
+      'Feeling bad about yourself — or that you are a failure or have let yourself or your family down.',
+      'Trouble concentrating on things, such as reading the newspaper or watching television.',
+      'Moving or speaking so slowly that other people could have noticed? Or the opposite — being so fidgety or restless.',
+      'Thoughts that you would be better off dead or of hurting yourself in some way.'
+    ];
+    function renderQuestionnaires(){ /* keep minimal: no modal for brevity */ }
+    renderQuestionnaires();
+    modelStatusEl.innerText = 'belum dimuat';
+    log('App init complete');
+  })();
+  </script>
+</body>
+</html>
